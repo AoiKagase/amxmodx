@@ -19,18 +19,29 @@ if AMXX.mysql_path:
 
   if builder.target_platform == 'linux' or builder.target_platform == 'mac':
     binary.compiler.defines += ['stricmp=strcasecmp']
+    mysql_library = os.path.join(AMXX.mysql_path, 'lib', 'libmariadbclient.a')
+    installed_connector = os.path.isfile(mysql_library)
+    if not installed_connector:
+      mysql_library = os.path.join(AMXX.mysql_path, 'libmariadb', 'libmariadbclient.a')
     binary.compiler.linkflags += [
-      os.path.join(AMXX.mysql_path, 'libmariadb', 'libmariadbclient.a'),
+      mysql_library,
       '-lpthread',
       '-lm',
     ]
     if builder.target_platform == 'linux':
+      if installed_connector:
+        binary.compiler.linkflags += ['-lssl', '-lcrypto', '-ldl']
       binary.compiler.linkflags += [
         '-lrt'
       ]
   elif builder.target_platform == 'windows':
+    mysql_library = os.path.join(AMXX.mysql_path, 'lib', 'mariadbclient.lib')
+    if os.path.isfile(mysql_library):
+      binary.compiler.linkflags += ['crypt32.lib', 'bcrypt.lib', 'secur32.lib']
+    else:
+      mysql_library = os.path.join(AMXX.mysql_path, 'libmariadb', 'RelWithDebInfo', 'libmariadb.lib')
     binary.compiler.linkflags += [
-      os.path.join(AMXX.mysql_path, 'libmariadb', 'RelWithDebInfo', 'libmariadb.lib'),
+      mysql_library,
       'ws2_32.lib',
       'shlwapi.lib',
       '/EXPORT:GiveFnptrsToDll=_GiveFnptrsToDll@8,@1',
