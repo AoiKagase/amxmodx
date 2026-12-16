@@ -248,7 +248,8 @@ public addadminfn(id, level, cid)
 	else
 		len += format(type[len], charsmax(type) - len, "e")
 	
-	AddAdmin(id, auth, flags, password, type, Comment)
+	if (!AddAdmin(id, auth, flags, password, type, Comment))
+		return PLUGIN_HANDLED
 	cmdReload(id, ADMIN_CFG, 0)
 
 	if (player > 0)
@@ -261,19 +262,95 @@ public addadminfn(id, level, cid)
 	return PLUGIN_HANDLED
 }
 
-AddAdmin(id, auth[], accessflags[], password[], flags[], comment[]="")
+enum _:AdminRecord
 {
-#if defined USING_SQL
-	new error[128], errno
+	RecordAuth[44],
+	RecordPassword[44],
+	RecordAccess[32],
+	RecordFlags[32]
+}
 
+CommitAdmins(Array:records)
+{
+	new row[AdminRecord]
+	AdminCount = ArraySize(records)
+	admins_flush()
+	for (new i = 0; i < AdminCount; i++)
+	{
+		ArrayGetArray(records, i, row)
+		admins_push(row[RecordAuth], row[RecordPassword], read_flags(row[RecordAccess]), read_flags(row[RecordFlags]))
+	}
+	ArrayDestroy(records)
+}
+
+#if defined USING_SQL
+bool:ReadAdminTable(table[], capacity)
+{
+	new length = get_cvar_string("amx_sql_table", table, capacity - 1)
+	if (!length || length >= capacity - 1)
+		return false
+	for (new i = 0; i < length; i++)
+	{
+		new ch = table[i]
+		if (!(('a' <= ch <= 'z') || ('A' <= ch <= 'Z') || ('0' <= ch <= '9') || ch == '_'))
+			return false
+	}
+	return true
+}
+
+bool:InsertAdmin(id, Handle:sql, auth[], accessflags[], password[], flags[])
+{
+	new table[65], identity[65], secret[63], access[63], account[31]
+	if (!ReadAdminTable(table, sizeof table)
+		|| SQL_QuoteString(sql, identity, charsmax(identity), auth) < 0
+		|| SQL_QuoteString(sql, secret, charsmax(secret), password) < 0
+		|| SQL_QuoteString(sql, access, charsmax(access), accessflags) < 0
+		|| SQL_QuoteString(sql, account, charsmax(account), flags) < 0)
+		return false
+
+	new Handle:query = SQL_PrepareQuery(sql, "SELECT 1 FROM `%s` WHERE `auth` = '%s' LIMIT 1", table, identity)
+	new bool:ok = SQL_Execute(query) != 0
+	if (ok && SQL_NumResults(query))
+	{
+		console_print(id, "[%s] %s already exists!", PLUGINNAME, auth)
+		ok = false
+	}
+	SQL_FreeHandle(query)
+	if (!ok)
+		return false
+
+	query = SQL_PrepareQuery(sql, "INSERT INTO `%s` (`auth`, `password`, `access`, `flags`) VALUES ('%s', '%s', '%s', '%s')", table, identity, secret, access, account)
+	ok = SQL_Execute(query) != 0
+	SQL_FreeHandle(query)
+	return ok
+}
+#endif
+
+bool:AddAdmin(id, auth[], accessflags[], password[], flags[], comment[]="")
+{
+	if (strlen(password) > 31 || strlen(accessflags) > 31)
+	{
+		console_print(id, "[AMXX] Admin field exceeds the supported length.")
+		return false
+	}
+#if defined USING_SQL
+	#pragma unused comment
+	new error[128], errno
 	new Handle:info = SQL_MakeStdTuple()
 	new Handle:sql = SQL_Connect(info, errno, error, charsmax(error))
-	
-	if (sql == Empty_Handle)
+	SQL_FreeHandle(info)
+	if (sql != Empty_Handle)
 	{
-		server_print("[AMXX] %L", LANG_SERVER, "SQL_CANT_CON", error)
-		//backup to users.ini
-#endif
+		new bool:ok = InsertAdmin(id, sql, auth, accessflags, password, flags)
+		SQL_FreeHandle(sql)
+		if (!ok)
+			console_print(id, "[AMXX] Admin was not added.")
+		return ok
+	}
+	console_print(id, "[AMXX] SQL connection failed. Admin was not added.")
+	return false
+#else
+	{
 		// Make sure that the users.ini file exists.
 		new configsDir[64]
 		get_configsdir(configsDir, charsmax(configsDir))
@@ -282,7 +359,7 @@ AddAdmin(id, auth[], accessflags[], password[], flags[], comment[]="")
 		if (!file_exists(configsDir))
 		{
 			console_print(id, "[%s] File ^"%s^" doesn't exist.", PLUGINNAME, configsDir)
-			return
+			return false
 		}
 
 		// Make sure steamid isn't already in file.
@@ -304,7 +381,7 @@ AddAdmin(id, auth[], accessflags[], password[], flags[], comment[]="")
 			if (containi(line_flags, flags) != -1 && equal(line_steamid, auth))
 			{
 				console_print(id, "[%s] %s already exists!", PLUGINNAME, auth)
-				return
+				return false
 			}
 		}
 
@@ -319,79 +396,51 @@ AddAdmin(id, auth[], accessflags[], password[], flags[], comment[]="")
 		{
 			formatex(linetoadd, charsmax(linetoadd), "^r^n^"%s^" ^"%s^" ^"%s^" ^"%s^" ; %s", auth, password, accessflags, flags, comment)
 		}
-		console_print(id, "Adding:^n%s", linetoadd)
-
 		if (!write_file(configsDir, linetoadd))
+		{
 			console_print(id, "[%s] Failed writing to %s!", PLUGINNAME, configsDir)
-#if defined USING_SQL
+			return false
+		}
+		return true
 	}
-	
-	new table[32]
-	
-	get_cvar_string("amx_sql_table", table, charsmax(table))
-	
-	new Handle:query = SQL_PrepareQuery(sql, "SELECT * FROM `%s` WHERE (`auth` = '%s')", table, auth)
-
-	if (!SQL_Execute(query))
-	{
-		SQL_QueryError(query, error, charsmax(error))
-		server_print("[AMXX] %L", LANG_SERVER, "SQL_CANT_LOAD_ADMINS", error)
-		console_print(id, "[AMXX] %L", LANG_SERVER, "SQL_CANT_LOAD_ADMINS", error)
-	} else if (SQL_NumResults(query)) {
-		console_print(id, "[%s] %s already exists!", PLUGINNAME, auth)
-	} else {
-		console_print(id, "Adding to database:^n^"%s^" ^"%s^" ^"%s^" ^"%s^"", auth, password, accessflags, flags)
-	
-		SQL_QueryAndIgnore(sql, "REPLACE INTO `%s` (`auth`, `password`, `access`, `flags`) VALUES ('%s', '%s', '%s', '%s')", table, auth, password, accessflags, flags)
-	}
-	
-	SQL_FreeHandle(query)
-	SQL_FreeHandle(sql)
-	SQL_FreeHandle(info)
 #endif
-
 }
 
 loadSettings(szFilename[])
 {
-	new File=fopen(szFilename,"r");
-	
-	if (File)
+	new file = fopen(szFilename, "r")
+	if (!file)
 	{
-		new Text[512];
-		new Flags[32];
-		new Access[32]
-		new AuthData[44];
-		new Password[32];
-		
-		while (fgets(File, Text, charsmax(Text)))
-		{
-			trim(Text);
-			
-			// comment
-			if (Text[0]==';') 
-			{
-				continue;
-			}
-			
-			Flags[0]=0;
-			Access[0]=0;
-			AuthData[0]=0;
-			Password[0]=0;
-			
-			// not enough parameters
-			if (parse(Text,AuthData,charsmax(AuthData),Password,charsmax(Password),Access,charsmax(Access),Flags,charsmax(Flags)) < 2)
-			{
-				continue;
-			}
-			
-			admins_push(AuthData,Password,read_flags(Access),read_flags(Flags));
-
-			AdminCount++;
-		}
-		
-		fclose(File);
+		server_print("[AMXX] Could not open users.ini.")
+		return 0
 	}
+
+	new Array:records = ArrayCreate(AdminRecord)
+	new text[512], row[AdminRecord]
+	new bool:valid = true
+	while (fgets(file, text, charsmax(text)))
+	{
+		trim(text)
+		if (!text[0] || text[0] == ';')
+			continue
+
+		arrayset(row, 0, sizeof row)
+		if (parse(text, row[RecordAuth], 43, row[RecordPassword], 31, row[RecordAccess], 31, row[RecordFlags], 31) < 2)
+		{
+			valid = false
+			break
+		}
+		ArrayPushArray(records, row)
+	}
+	if (!valid || !feof(file))
+	{
+		fclose(file)
+		ArrayDestroy(records)
+		server_print("[AMXX] Failed to read users.ini. Admins unchanged.")
+		return 0
+	}
+	fclose(file)
+	CommitAdmins(records)
 
 	if (AdminCount == 1)
 	{
@@ -408,93 +457,64 @@ loadSettings(szFilename[])
 #if defined USING_SQL
 public adminSql()
 {
-	new table[32], error[128], type[12], errno
-	
+	LoadSqlAdmins(true)
+	return PLUGIN_HANDLED
+}
+
+bool:LoadSqlAdmins(bool:startup)
+{
+	new table[65], error[128], type[12], errno
+	if (!ReadAdminTable(table, sizeof table))
+	{
+		server_print("[AMXX] Invalid admin table name.")
+		return false
+	}
 	new Handle:info = SQL_MakeStdTuple()
 	new Handle:sql = SQL_Connect(info, errno, error, charsmax(error))
-	
-	get_cvar_string("amx_sql_table", table, charsmax(table))
-	
-	SQL_GetAffinity(type, charsmax(type))
-	
+	SQL_FreeHandle(info)
 	if (sql == Empty_Handle)
 	{
-		server_print("[AMXX] %L", LANG_SERVER, "SQL_CANT_CON", error)
-		
-		//backup to users.ini
-		new configsDir[64]
-		
-		get_configsdir(configsDir, charsmax(configsDir))
-		format(configsDir, charsmax(configsDir), "%s/users.ini", configsDir)
-		loadSettings(configsDir) // Load admins accounts
-
-		return PLUGIN_HANDLED
+		server_print("[AMXX] SQL connection failed.")
+		if (!startup || admins_num())
+			return false
+		new filename[128]
+		get_configsdir(filename, charsmax(filename))
+		format(filename, charsmax(filename), "%s/users.ini", filename)
+		return loadSettings(filename) != 0
 	}
 
-	new Handle:query
-	
+	SQL_GetAffinity(type, charsmax(type))
 	if (equali(type, "sqlite"))
-	{
-		if (!sqlite_TableExists(sql, table))
-		{
-			SQL_QueryAndIgnore(sql, "CREATE TABLE %s ( auth TEXT NOT NULL DEFAULT '', password TEXT NOT NULL DEFAULT '', access TEXT NOT NULL DEFAULT '', flags TEXT NOT NULL DEFAULT '' )", table)
-		}
+		SQL_QueryAndIgnore(sql, "CREATE TABLE IF NOT EXISTS `%s` (auth TEXT NOT NULL DEFAULT '', password TEXT NOT NULL DEFAULT '', access TEXT NOT NULL DEFAULT '', flags TEXT NOT NULL DEFAULT '')", table)
+	else
+		SQL_QueryAndIgnore(sql, "CREATE TABLE IF NOT EXISTS `%s` (`auth` VARCHAR(32) NOT NULL, `password` VARCHAR(32) NOT NULL, `access` VARCHAR(32) NOT NULL, `flags` VARCHAR(32) NOT NULL)", table)
 
-		query = SQL_PrepareQuery(sql, "SELECT auth, password, access, flags FROM %s", table)
-	} else {
-		SQL_QueryAndIgnore(sql, "CREATE TABLE IF NOT EXISTS `%s` ( `auth` VARCHAR( 32 ) NOT NULL, `password` VARCHAR( 32 ) NOT NULL, `access` VARCHAR( 32 ) NOT NULL, `flags` VARCHAR( 32 ) NOT NULL ) COMMENT = 'AMX Mod X Admins'", table)
-		query = SQL_PrepareQuery(sql,"SELECT `auth`,`password`,`access`,`flags` FROM `%s`", table)
-	}
-
-	if (!SQL_Execute(query))
+	new Handle:query = SQL_PrepareQuery(sql, "SELECT `auth`, `password`, `access`, `flags` FROM `%s`", table)
+	new bool:ok = SQL_Execute(query) != 0
+	if (ok)
 	{
-		SQL_QueryError(query, error, charsmax(error))
-		server_print("[AMXX] %L", LANG_SERVER, "SQL_CANT_LOAD_ADMINS", error)
-	} else if (!SQL_NumResults(query)) {
-		server_print("[AMXX] %L", LANG_SERVER, "NO_ADMINS")
-	} else {
-		
-		AdminCount = 0
-		
-		/** do this incase people change the query order and forget to modify below */
-		new qcolAuth = SQL_FieldNameToNum(query, "auth")
-		new qcolPass = SQL_FieldNameToNum(query, "password")
-		new qcolAccess = SQL_FieldNameToNum(query, "access")
-		new qcolFlags = SQL_FieldNameToNum(query, "flags")
-		
-		new AuthData[44];
-		new Password[44];
-		new Access[32];
-		new Flags[32];
-		
+		new Array:records = ArrayCreate(AdminRecord)
+		new row[AdminRecord]
 		while (SQL_MoreResults(query))
 		{
-			SQL_ReadResult(query, qcolAuth, AuthData, charsmax(AuthData));
-			SQL_ReadResult(query, qcolPass, Password, charsmax(Password));
-			SQL_ReadResult(query, qcolAccess, Access, charsmax(Access));
-			SQL_ReadResult(query, qcolFlags, Flags, charsmax(Flags));
-	
-			admins_push(AuthData,Password,read_flags(Access),read_flags(Flags));
-	
-			++AdminCount;
+			SQL_ReadResult(query, 0, row[RecordAuth], 43)
+			SQL_ReadResult(query, 1, row[RecordPassword], 43)
+			SQL_ReadResult(query, 2, row[RecordAccess], 31)
+			SQL_ReadResult(query, 3, row[RecordFlags], 31)
+			ArrayPushArray(records, row)
 			SQL_NextRow(query)
 		}
-	
+		CommitAdmins(records)
 		if (AdminCount == 1)
-		{
 			server_print("[AMXX] %L", LANG_SERVER, "SQL_LOADED_ADMIN")
-		}
 		else
-		{
 			server_print("[AMXX] %L", LANG_SERVER, "SQL_LOADED_ADMINS", AdminCount)
-		}
-		
-		SQL_FreeHandle(query)
-		SQL_FreeHandle(sql)
-		SQL_FreeHandle(info)
 	}
-	
-	return PLUGIN_HANDLED
+	else
+		server_print("[AMXX] Failed to read admin records.")
+	SQL_FreeHandle(query)
+	SQL_FreeHandle(sql)
+	return ok
 }
 #endif
 
@@ -503,19 +523,14 @@ public cmdReload(id, level, cid)
 	if (!cmd_access(id, level, cid, 1))
 		return PLUGIN_HANDLED
 
-	//strip original flags (patch submitted by mrhunt)
-	remove_user_flags(0, read_flags("z"))
-	
-	admins_flush();
-
 #if !defined USING_SQL
 	new filename[128]
 	
 	get_configsdir(filename, charsmax(filename))
 	format(filename, charsmax(filename), "%s/users.ini", filename)
 
-	AdminCount = 0;
-	loadSettings(filename);		// Re-Load admins accounts
+	if (!loadSettings(filename))
+		return PLUGIN_HANDLED
 
 	if (id != 0)
 	{
@@ -529,8 +544,8 @@ public cmdReload(id, level, cid)
 		}
 	}
 #else
-	AdminCount = 0
-	adminSql()
+	if (!LoadSqlAdmins(false))
+		return PLUGIN_HANDLED
 
 	if (id != 0)
 	{
@@ -541,6 +556,7 @@ public cmdReload(id, level, cid)
 	}
 #endif
 
+	remove_user_flags(0, read_flags("z"))
 	new players[MAX_PLAYERS], num, pv
 	new name[MAX_NAME_LENGTH]
 	get_players(players, num)
