@@ -88,6 +88,8 @@ bool SqliteQuery::ExecuteR(QueryInfo *info, char *error, size_t maxlength)
 	char **results;
 	int rows, cols;
 
+	if (m_pDatabase->m_Synchronous)
+		m_pDatabase->m_Deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
 	err = sqlite3_get_table(m_pDatabase->m_pSql, m_QueryString, &results, &rows, &cols, &errmsg);
 
 	if (err != SQLITE_OK)

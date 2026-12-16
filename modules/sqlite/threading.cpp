@@ -14,13 +14,14 @@
 #include "amxxmodule.h"
 #include "sqlite_header.h"
 #include "threading.h"
+#include <sql_completion_queue.h>
 #include <amtl/am-string.h>
 
 MainThreader g_Threader;
 ThreadWorker *g_pWorker = NULL;
 extern DLL_FUNCTIONS *g_pFunctionTable;
 IMutex *g_QueueLock = NULL;
-CStack<MysqlThread *> g_ThreadQueue;
+SqlCompletionQueue<MysqlThread> g_ThreadQueue;
 CStack<MysqlThread *> g_FreeThreads;
 float g_lasttime = 0.0f;
 
@@ -36,11 +37,7 @@ void ShutdownThreading()
 	}
 
 	g_QueueLock->Lock();
-	while (!g_ThreadQueue.empty())
-	{
-		delete g_ThreadQueue.front();
-		g_ThreadQueue.pop();
-	}
+	g_ThreadQueue.discard();
 	while (!g_FreeThreads.empty())
 	{
 		delete g_FreeThreads.front();
@@ -166,7 +163,7 @@ void MysqlThread::RunThread(IThreadHandle *pHandle)
 
 	m_qrInfo.queue_time = save_time;
 
-	IDatabase *pDatabase = g_Sqlite.Connect(&info, &m_qrInfo.amxinfo.info.errorcode, m_qrInfo.amxinfo.error, 254);
+	IDatabase *pDatabase = g_Sqlite.ConnectWorker(&info, &m_qrInfo.amxinfo.info.errorcode, m_qrInfo.amxinfo.error, 254);
 	IQuery *pQuery = NULL;
 	if (!pDatabase)
 	{
@@ -313,24 +310,7 @@ void StartFrame()
 	if (g_pWorker && (g_lasttime < gpGlobals->time))
 	{
 		g_lasttime = gpGlobals->time + 0.025f;
-		g_QueueLock->Lock();
-		size_t remaining = g_ThreadQueue.size();
-		if (remaining)
-		{
-			MysqlThread *kmThread;
-			do 
-			{
-				kmThread = g_ThreadQueue.front();
-				g_ThreadQueue.pop();
-				g_QueueLock->Unlock();
-				kmThread->Execute();
-				kmThread->Invalidate();
-				g_FreeThreads.push(kmThread);
-				g_QueueLock->Lock();
-			} while (!g_ThreadQueue.empty());
-		}
-
-		g_QueueLock->Unlock();
+		g_ThreadQueue.dispatch(g_QueueLock, g_FreeThreads, false);
 	}
 
 	RETURN_META(MRES_IGNORED);
@@ -349,24 +329,7 @@ void OnPluginsUnloading()
 	delete g_pWorker;
 	g_pWorker = NULL;
 
-	g_QueueLock->Lock();
-	size_t remaining = g_ThreadQueue.size();
-	if (remaining)
-	{
-		MysqlThread *kmThread;
-		do 
-		{
-			kmThread = g_ThreadQueue.front();
-			g_ThreadQueue.pop();
-			g_QueueLock->Unlock();
-			kmThread->Execute();
-			kmThread->Invalidate();
-			g_FreeThreads.push(kmThread);
-			g_QueueLock->Lock();
-		} while (!g_ThreadQueue.empty());
-	}
-
-	g_QueueLock->Unlock();
+	g_ThreadQueue.dispatch(g_QueueLock, g_FreeThreads, true);
 }
 
 /***********************
@@ -378,27 +341,9 @@ AtomicResult::AtomicResult()
 	m_IsFree = true;
 	m_CurRow = 1;
 	m_RowCount = 0;
-	m_Table = NULL;
-	m_AllocSize = 0;
 }
 
-AtomicResult::~AtomicResult()
-{
-	if (!m_IsFree)
-	{
-		FreeHandle();
-	}
-
-	for (size_t i=0; i<=m_AllocSize; i++)
-	{
-		delete m_Table[i];
-	}
-
-	delete [] m_Table;
-
-	m_Table = NULL;
-	m_IsFree = true;
-}
+AtomicResult::~AtomicResult() = default;
 
 unsigned int AtomicResult::RowCount()
 {
@@ -477,7 +422,9 @@ const char *AtomicResult::GetString(unsigned int columnId)
 	if (columnId >= m_FieldCount)
 		return NULL;
 
-	size_t idx = (m_CurRow * m_FieldCount) + columnId;
+	if (m_CurRow > m_RowCount)
+		return nullptr;
+	size_t idx = size_t(m_CurRow) * m_FieldCount + columnId;
 
 	// NULL cells are stored as empty slots (see CopyFrom()).
 	if (!m_Table[idx])
@@ -530,50 +477,23 @@ void AtomicResult::CopyFrom(IResultSet *rs)
 	m_RowCount = rs->RowCount();
 	m_CurRow = 1;
 
-	size_t newTotal = (m_RowCount * m_FieldCount) + m_FieldCount;
-	if (newTotal > m_AllocSize)
+	if (m_FieldCount && m_RowCount < SIZE_MAX / m_FieldCount)
+		m_Table.prepare((size_t(m_RowCount) + 1) * m_FieldCount);
+	for (unsigned int i = 0; i < m_FieldCount; ++i)
 	{
-		std::string **table = new std::string *[newTotal];
-		memset(table, 0, newTotal * sizeof(std::string *));
-		if (m_Table)
-		{
-			memcpy(table, m_Table, m_AllocSize * sizeof(std::string *));
-			delete [] m_Table;
-		}
-		m_Table = table;
-		m_AllocSize = newTotal;
+		const char *name = rs->FieldNumToName(i);
+		m_Table.set(i, name ? name : "");
 	}
 
-	for (unsigned int i=0; i<m_FieldCount; i++)
-	{
-		if (m_Table[i])
-		{
-			*m_Table[i] = rs->FieldNumToName(i);
-		} else {
-			m_Table[i] = new std::string(rs->FieldNumToName(i));
-		}
-	}
-
-	IResultRow *row;
-	unsigned int idx = m_FieldCount;
+	size_t index = m_FieldCount;
+	m_RowCount = 0;
 	while (!rs->IsDone())
 	{
-		row = rs->GetRow();
-		for (unsigned int i=0; i<m_FieldCount; i++,idx++)
-		{
-			const char* string = row->GetString(i);
-			if (!string)
-			{
-				// Preserve SQL NULL separately from an empty string.
-				delete m_Table[idx];
-				m_Table[idx] = NULL;
-			} else if (m_Table[idx]) {
-				*m_Table[idx] = string;
-			} else {
-				m_Table[idx] = new std::string(string);
-			}
-		}
+		auto row = rs->GetRow();
+		for (unsigned int i = 0; i < m_FieldCount; ++i)
+			m_Table.set(index++, row->GetString(i));
 		rs->NextRow();
+		++m_RowCount;
 	}
 }
 

@@ -14,6 +14,7 @@
 #ifndef _INCLUDE_SOURCEMOD_SQLITE_DATABASE_H
 #define _INCLUDE_SOURCEMOD_SQLITE_DATABASE_H
 
+#include <chrono>
 #include "SqliteHeaders.h"
 #include "SqliteDriver.h"
 
@@ -25,7 +26,7 @@ namespace SourceMod
 	{
 		friend class SqliteQuery;
 	public:
-		SqliteDatabase(sqlite3 *sql, SqliteDriver *drvr);
+		SqliteDatabase(sqlite3 *sql, SqliteDriver *drvr, bool synchronous);
 		~SqliteDatabase();
 	public:
 		void FreeHandle();
@@ -38,6 +39,9 @@ namespace SourceMod
 		bool SetCharacterSet(const char *characterset);
 	private:
 		void Disconnect();
+		static int WaitForLock(void *context, int attempts);
+		bool m_Synchronous;
+		std::chrono::steady_clock::time_point m_Deadline;
 	private:
 		sqlite3 *m_pSql;
 		SqliteDriver *m_pParent;

@@ -43,9 +43,20 @@ IDatabase *SqliteDriver::Connect2(DatabaseInfo *info, int *errcode, char *error,
 
 IDatabase *SqliteDriver::Connect(DatabaseInfo *info, int *errcode, char *error, size_t maxlength)
 {
+	// Synchronous callers run on the server thread.
+	return Open(info, errcode, error, maxlength, true);
+}
+
+IDatabase *SqliteDriver::ConnectWorker(DatabaseInfo *info, int *errcode, char *error, size_t maxlength)
+{
+	return Open(info, errcode, error, maxlength, false);
+}
+
+IDatabase *SqliteDriver::Open(DatabaseInfo *info, int *errcode, char *error, size_t maxlength, bool synchronous)
+{
 	sqlite3 *pSql;
 	int err = sqlite3_open(info->database, &pSql);
-	if (err == SQLITE_OK)
+	if (err == SQLITE_OK && !synchronous)
 		err = sqlite3_busy_timeout(pSql, 5000);
 	if (err != SQLITE_OK)
 	{
@@ -60,7 +71,7 @@ IDatabase *SqliteDriver::Connect(DatabaseInfo *info, int *errcode, char *error, 
 		sqlite3_close(pSql);
 		return NULL;
 	} else {
-		SqliteDatabase *pDb = new SqliteDatabase(pSql, this);
+		SqliteDatabase *pDb = new SqliteDatabase(pSql, this, synchronous);
 		return static_cast<IDatabase *>(pDb);
 	}
 }

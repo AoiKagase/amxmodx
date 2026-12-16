@@ -23,9 +23,22 @@
 
 using namespace SourceMod;
 
-SqliteDatabase::SqliteDatabase(sqlite3 *sql, SqliteDriver *drvr) : 
-	m_pSql(sql), m_pParent(drvr)
+SqliteDatabase::SqliteDatabase(sqlite3 *sql, SqliteDriver *drvr, bool synchronous) :
+	m_Synchronous(synchronous), m_pSql(sql), m_pParent(drvr)
 {
+	if (synchronous)
+		sqlite3_busy_handler(sql, WaitForLock, this);
+}
+
+int SqliteDatabase::WaitForLock(void *context, int attempts)
+{
+	// VFS lock acquisition may already have consumed the frame budget.
+	// The default timeout counts requested sleeps rather than elapsed time.
+	auto db = static_cast<SqliteDatabase *>(context);
+	if (std::chrono::steady_clock::now() >= db->m_Deadline)
+		return 0;
+	sqlite3_sleep(attempts == 0 ? 1 : 2);
+	return std::chrono::steady_clock::now() < db->m_Deadline;
 }
 
 SqliteDatabase::~SqliteDatabase()

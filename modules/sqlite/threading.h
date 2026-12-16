@@ -15,6 +15,7 @@
 #define _INCLUDE_MYSQL_THREADING_H
 
 #include "IThreader.h"
+#include <sql_result_table.h>
 #include "ISQLDriver.h"
 #include <amtl/am-string.h>
 #include <amtl/am-vector.h>
@@ -63,8 +64,7 @@ private:
 private:
 	unsigned int m_RowCount;
 	unsigned int m_FieldCount;
-	size_t m_AllocSize;
-	std::string **m_Table;
+	SqlResultTable m_Table;
 	unsigned int m_CurRow;
 	bool m_IsFree;
 };
