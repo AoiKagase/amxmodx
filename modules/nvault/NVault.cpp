@@ -12,6 +12,9 @@
 //
 
 #include <stdio.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "amxxmodule.h"
 #include "NVault.h"
 #include "Binary.h"
@@ -26,13 +29,12 @@
 NVault::NVault(const char *file)
 {
 	m_File = file;
-	m_Journal = NULL;
 	m_Open = false;
 
 	FILE *fp = fopen(m_File.c_str(), "rb");
 	if (!fp)
 	{
-		fp = fopen(m_File.c_str(), "wb");
+		fp = fopen(m_File.c_str(), "ab");
 		if (!fp)
 		{
 			this->m_Valid = false;
@@ -62,6 +64,13 @@ VaultError NVault::_ReadFromFile()
 	// the hash function can be changed.  this could be fixed by storing a string and its
 	// resulting hash, and the entries could be ignored therein, but not right now.
 	//Also the string class could have embedded binary reading (like it does for text files)
+	if (fgetc(fp) == EOF)
+	{
+		bool empty = feof(fp) && !ferror(fp);
+		fclose(fp);
+		return empty ? Vault_Ok : Vault_Read;
+	}
+	rewind(fp);
 	BinaryReader br(fp);
 
 	uint8_t oldkeylen=0;
@@ -78,18 +87,18 @@ VaultError NVault::_ReadFromFile()
 		if (!br.ReadUInt32(magic)) goto fail;
 			
 		if (magic != VAULT_MAGIC)
-			return Vault_BadFile;
+			{ fclose(fp); return Vault_BadFile; }
 			
 			
 		uint16_t version;
 		if (!br.ReadUInt16(version)) goto fail;
 		
 		if (version != VAULT_VERSION)
-			return Vault_OldFile;
+			{ fclose(fp); return Vault_OldFile; }
 			
 		int32_t entries;
 
-		if (!br.ReadInt32(entries)) goto fail;
+		if (!br.ReadInt32(entries) || entries < 0) goto fail;
 		
 		
 		int32_t temp;
@@ -146,6 +155,8 @@ fail:
 //	}
 
 success:
+	delete [] key;
+	delete [] val;
 	fclose(fp);
 
 	return Vault_Ok;
@@ -153,7 +164,8 @@ success:
 
 bool NVault::_SaveToFile()
 {
-	FILE *fp = fopen(m_File.c_str(), "wb");
+	const std::string temp = m_File + ".tmp";
+	FILE *fp = fopen(temp.c_str(), "wb");
 
 	if (!fp)
 	{
@@ -184,7 +196,8 @@ bool NVault::_SaveToFile()
 		val = (*iter).value.value;
 		stamp = (*iter).value.stamp;
 		
-		if (!bw.WriteInt32(static_cast<int32_t>(stamp))) goto fail;;
+		if (key.size() > 255 || val.size() > 65535) goto fail;
+		if (!bw.WriteInt32(static_cast<int32_t>(stamp))) goto fail;
 		if (!bw.WriteUInt8( key.size() )) goto fail;
 		if (!bw.WriteUInt16( val.size() )) goto fail;
 		if (!bw.WriteChars( key.c_str(), key.size() )) goto fail;
@@ -198,13 +211,22 @@ bool NVault::_SaveToFile()
 
 fail:
 	fclose(fp);
+	remove(temp.c_str());
 	return false;
-//	}
+
 success:
+	bool ok = fflush(fp) == 0 && !ferror(fp);
+	if (fclose(fp) != 0)
+		ok = false;
+#ifdef _WIN32
+	if (ok && MoveFileExA(temp.c_str(), m_File.c_str(), MOVEFILE_REPLACE_EXISTING))
+#else
+	if (ok && rename(temp.c_str(), m_File.c_str()) == 0)
+#endif
+		return true;
 
-	fclose(fp);
-
-	return true;
+	remove(temp.c_str());
+	return false;
 }
 
 const char *NVault::GetValue(const char *key)
@@ -220,30 +242,21 @@ const char *NVault::GetValue(const char *key)
 
 bool NVault::Open()
 {
-	_ReadFromFile();
+	if (m_Open) return true;
+	m_Hash.clear();
+	if (!m_Valid || _ReadFromFile() != Vault_Ok)
+		return false;
 
-	char *journal_name = new char[m_File.size() + 10];
-	strcpy(journal_name, m_File.c_str());
-
-	char *pos = strstr(journal_name, ".vault");
-	if (pos)
+	std::string name = m_File;
+	if (name.size() >= 6 && name.compare(name.size() - 6, 6, ".vault") == 0)
+		name.resize(name.size() - 6);
+	m_Journal.reset(new Journal((name + ".journal").c_str()));
+	if (m_Journal->Replay(&m_Hash) < 0 || !m_Journal->Begin())
 	{
-		strcpy(pos, ".journal");
-	} else {
-		strcat(journal_name, ".journal");
+		MF_Log("nVault could not recover or open the journal");
+		m_Journal.reset();
+		return false;
 	}
-
-	m_Journal = new Journal(journal_name);
-	delete [] journal_name;
-
-	m_Journal->Replay(&m_Hash);
-	m_Journal->Erase();
-	if (!m_Journal->Begin())
-	{
-		delete m_Journal;
-		m_Journal = NULL;
-	}
-	
 	m_Open = true;
 
 	return true;
@@ -254,17 +267,14 @@ bool NVault::Close()
 	if (!m_Open)
 		return false;
 
-	_SaveToFile();
-
-	if (m_Journal) 
-	{
-		m_Journal->End();
-		m_Journal->Erase();
-	}
-
 	m_Open = false;
-
-	return true;
+	bool flushed = m_Journal->End();
+	bool saved = _SaveToFile();
+	bool ok = saved && m_Journal->Erase();
+	if (!flushed || !ok)
+		MF_Log("nVault close failed (journal flush %d, snapshot %d, cleanup %d)", flushed, saved, ok);
+	m_Journal.reset();
+	return flushed && ok;
 }
 
 void NVault::SetValue(const char *key, const char *val)

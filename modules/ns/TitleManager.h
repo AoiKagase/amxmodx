@@ -19,7 +19,8 @@
 #include <string.h>
 
 #include <amtl/am-string.h>
-#include "Hash.h"
+#include <map>
+#include <string>
 
 
 class TitleManager
@@ -27,9 +28,8 @@ class TitleManager
 private:
 	int						m_Loaded;
 
-	// Use a string pointer for the data type because the location manager
-	// stores a direct pointer to the c_str() of the title
-	Hash<std::string, std::string*>	m_Hash;
+	// Map entries keep stable addresses for LocationManager.
+	std::map<std::string, std::string> m_Hash;
 
 public:
 
@@ -40,15 +40,8 @@ public:
 
 	inline const char *Lookup(std::string &input)
 	{
-		std::string** ret = m_Hash.find(input);
-
-		if (ret == NULL || *ret == NULL)
-		{
-			// was not found
-			return NULL;
-		}
-
-		return (*ret)->c_str();
+		auto it = m_Hash.find(input);
+		return it == m_Hash.end() ? NULL : it->second.c_str();
 	};
 	void LoadTitles(void);
 };

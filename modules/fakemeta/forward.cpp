@@ -12,6 +12,7 @@
 //
 
 #include "fakemeta_amxx.h"
+#include <amtl/am-string.h>
 
 std::vector<int> Engine[ENGFUNC_NUM+10];
 std::vector<int> EnginePost[ENGFUNC_NUM + 10];
@@ -271,10 +272,10 @@ void KeyValue_post(edict_t* entity, KeyValueData* data)
 
 void AlertMessage(ALERT_TYPE atype, const char *szFmt, ...)
 {
-	static char buf[2048];
+	char buf[2048];
 	va_list ap;
 	va_start(ap, szFmt);
-	vsprintf(buf, szFmt, ap);
+	ke::SafeVsprintf(buf, sizeof(buf), szFmt, ap);
 	va_end(ap);
 	FM_ENG_HANDLE(FM_AlertMessage, (Engine[FM_AlertMessage].at(i), (cell)atype, buf));
 	RETURN_META(mswi(lastFmRes));
@@ -282,10 +283,10 @@ void AlertMessage(ALERT_TYPE atype, const char *szFmt, ...)
 
 void AlertMessage_post(ALERT_TYPE atype, const char *szFmt, ...)
 {
-	static char buf[2048];
+	char buf[2048];
 	va_list ap;
 	va_start(ap, szFmt);
-	vsprintf(buf, szFmt, ap);
+	ke::SafeVsprintf(buf, sizeof(buf), szFmt, ap);
 	va_end(ap);
 	FM_ENG_HANDLE_POST(FM_AlertMessage, (EnginePost[FM_AlertMessage].at(i), (cell)atype, buf));
 	RETURN_META(MRES_IGNORED);

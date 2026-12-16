@@ -84,7 +84,7 @@ const char *SqliteQuery::GetQueryString()
 bool SqliteQuery::ExecuteR(QueryInfo *info, char *error, size_t maxlength)
 {
 	int err;
-	char *errmsg;
+	char *errmsg = nullptr;
 	char **results;
 	int rows, cols;
 
@@ -96,6 +96,7 @@ bool SqliteQuery::ExecuteR(QueryInfo *info, char *error, size_t maxlength)
 		{
 			ke::SafeSprintf(error, maxlength, "%s", errmsg);
 		}
+		sqlite3_free(errmsg);
 		info->affected_rows = 0;
 		info->errorcode = err;
 		info->rs = NULL;

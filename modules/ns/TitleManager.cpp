@@ -12,9 +12,7 @@
 //
 
 #include "amxxmodule.h"
-#include "ns.h"
 #include "TitleManager.h"
-#include "utilfunctions.h"
 
 void TitleManager::LoadTitles(void)
 {
@@ -37,118 +35,60 @@ void TitleManager::LoadTitles(void)
 		return;
 	};
 
-	//MF_Log("TitleManager Loading titles from \"%s\"",FileName);
-	char KeyName[512];			// last known good keyname
-	char Data[2048];			// data for the key
-								// does not support multi line data, but for 
-								// location namesthat is acceptable.
-	char  TempBuffer[2048];		// currently read data
-	char *TempPointer;
-	char *TempPointerEnd;
-
-	unsigned int Line=0;
-scan_for_key:
-	KeyName[0]='\0';
-
-	while (!feof(fp))
+	std::string key, data;
+	bool inBlock = false;
+	bool skip = false;
+	char buffer[2050];
+	unsigned line = 0;
+	while (fgets(buffer, sizeof(buffer), fp))
 	{
-		Line++;
-		fgets(TempBuffer,2047,fp);
-		TempPointer=&TempBuffer[0];
-
-		// get rid of white space at the front
-		while (*TempPointer=='\0' ||	// terminator
-			*TempPointer==' ' ||		// space
-			*TempPointer=='\t')			// tab
+		++line;
+		size_t length = strcspn(buffer, "\r\n");
+		if (length > 2047 || (!inBlock && length > 511))
 		{
-			++TempPointer;
-		}
-		if (*TempPointer=='\0' ||		// terminator
-			*TempPointer=='/')			// comment
-		{
-			continue;
-		}
-
-		// get rid of \r\n at the end
-		TempPointerEnd=TempPointer+strlen(TempPointer)-1;
-		while (*TempPointerEnd=='\r' || 
-			*TempPointerEnd=='\n' ||
-			*TempPointerEnd=='\t' ||
-			*TempPointerEnd==' ')
-		{
-			*TempPointerEnd--='\0';
-		}
-
-		if (*TempPointer=='{')			// start of data
-		{
-			if (KeyName[0]!='\0')		// do we have a keyname
+			if (!strchr(buffer, '\n'))
 			{
-				goto scan_for_data;
+				int ch;
+				do { ch = fgetc(fp); } while (ch != EOF && ch != '\n');
 			}
+			MF_Log("TitleManager: skipping oversized line %u", line);
+			if (inBlock)
+				skip = true;
 			else
-			{
-				MF_Log("TitleManager: titles.txt line %u: began a data section with no key name in use!",Line);
-				goto scan_for_key;
-			}
-		}
-
-		// have a valid key name here
-//		strncpy(KeyName,TempBuffer,sizeof(KeyName)-1);
-		memcpy(KeyName, TempBuffer, sizeof(KeyName)-1);
-		// keep looping (until we hit a '{')
-	};
-
-	// if we're out here then !feof() failed
-	goto end_of_file;
-scan_for_data:
-	Data[0]='\0';
-
-	while (!feof(fp))
-	{
-		Line++;
-		fgets(TempBuffer,2047,fp);
-		TempPointer=&TempBuffer[0];
-
-		// get rid of white space at the front
-		while (*TempPointer=='\0' ||	// terminator
-			*TempPointer==' ' ||		// space
-			*TempPointer=='\t')			// tab
-		{
-			++TempPointer;
-		}
-		if (*TempPointer=='\0' ||		// terminator
-			*TempPointer=='/')			// comment
-		{
+				key.clear();
 			continue;
 		}
+		while (length && (buffer[length - 1] == ' ' || buffer[length - 1] == '\t'))
+			--length;
+		buffer[length] = '\0';
+		const char *start = buffer + strspn(buffer, " \t");
+		if (!*start || *start == '/')
+			continue;
 
-		// get rid of trailing whitespace
-		TempPointerEnd=TempPointer+strlen(TempPointer)-1;
-		while (*TempPointerEnd=='\r' || 
-			*TempPointerEnd=='\n' ||
-			*TempPointerEnd=='\t' ||
-			*TempPointerEnd==' ')
+		if (!inBlock && *start == '{')
 		{
-			*TempPointerEnd--='\0';
+			inBlock = true;
+			skip = key.empty();
+			data.clear();
 		}
-
-		if (*TempPointer=='}')			// end of data
+		else if (!inBlock)
 		{
-			// insert KeyName & Data into the hash
-			std::string key(UTIL_ToLowerCase(KeyName));
-
-			this->m_Hash.insert(key, new std::string(Data));
-
-			goto scan_for_key;
+			key = buffer;
+			for (char &c : key)
+				if (c >= 'A' && c <= 'Z')
+					c += 'a' - 'A';
 		}
-
-		// have valid data here
-//		strncpy(Data,TempBuffer,sizeof(Data)-1);
-		memcpy(Data, TempBuffer, sizeof(Data)-1);
-	};
-end_of_file:
-
+		else if (*start == '}')
+		{
+			if (!skip)
+				m_Hash.emplace(key, data);
+			inBlock = false;
+			key.clear();
+		}
+		else
+		{
+			data = buffer;
+		}
+	}
 	fclose(fp);
-
-	//MF_Log("TitleManager loaded %u entries from titles.txt (%u lines parsed)",m_List.size(),Line);
-};
+}

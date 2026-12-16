@@ -10,6 +10,8 @@
 #ifndef _INCLUDE_SOURCEMOD_THREADWORKER_H
 #define _INCLUDE_SOURCEMOD_THREADWORKER_H
 
+#include <condition_variable>
+#include <mutex>
 #include "BaseWorker.h"
 
 #define DEFAULT_THINK_TIME_MS	25
@@ -32,18 +34,17 @@ public:	//IWorker
 	//returns status and number of threads in queue
 	virtual WorkerState GetStatus(unsigned int *numThreads);
 public:	//BaseWorker
+	using BaseWorker::MakeThread;
+	virtual IThreadHandle *MakeThread(IThread *thread, const ThreadParams *params) override;
 	virtual void AddThreadToQueue(SWThreadHandle *pHandle);
 	virtual SWThreadHandle *PopThreadFromQueue();
 protected:
 	IThreader *m_Threader;
-	IMutex *m_QueueLock;
-	IMutex *m_StateLock;
-	IEventSignal *m_PauseSignal;
-	IEventSignal *m_AddSignal;
+	std::mutex m_Lock;
+	std::condition_variable m_Changed;
 	IThreadHandle *me;
 	unsigned int m_think_time;
-	volatile bool m_Waiting;
-	volatile bool m_FlushType;
+	bool m_Cancel = false;
 };
 
 #endif //_INCLUDE_SOURCEMOD_THREADWORKER_H

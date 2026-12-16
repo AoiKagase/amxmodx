@@ -14,6 +14,7 @@
 #ifndef _INCLUDE_NVAULT_H
 #define _INCLUDE_NVAULT_H
 
+#include <memory>
 #include <sm_stringhashmap.h>
 #include "IVault.h"
 #include "Journal.h"
@@ -66,7 +67,7 @@ private:
 private:
 	std::string m_File;
 	StringHashMap<ArrayInfo> m_Hash;
-	Journal *m_Journal;
+	std::unique_ptr<Journal> m_Journal;
 	bool m_Open;
 	
 	bool m_Valid;

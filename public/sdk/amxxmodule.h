@@ -211,7 +211,7 @@ typedef int (AMXAPI *AMX_DEBUG)(struct tagAMX *amx);
 			#define execlp _execlp
 			#define execlpe _execlpe
 			#define execv _execv
-			#define execve _execv
+			#define execve _execve
 			#define execvp _execvp
 			#define execvpe _execvpe
 			#define fcloseall _fcloseall

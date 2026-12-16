@@ -16,6 +16,7 @@
 #if defined(__linux__) || defined(__APPLE__)
 #include <unistd.h>
 #endif
+#include <errno.h>
 #include "Journal.h"
 
 Journal::Journal(const char *file)
@@ -33,7 +34,7 @@ int Journal::Replay(VaultMap *pMap)
 	m_fp = fopen(m_File.c_str(), "rb");
 	if (!m_fp)
 	{
-		return -1;
+		return errno == ENOENT ? 0 : -1;
 	}
 	
 	BinaryReader br(m_fp);
@@ -55,7 +56,11 @@ int Journal::Replay(VaultMap *pMap)
 //	{
 	do
 	{
-		if (!br.ReadUInt8(temp8)) goto fail;
+		if (!br.ReadUInt8(temp8))
+		{
+			if (feof(m_fp) && !ferror(m_fp)) goto success;
+			goto fail;
+		}
 		op = static_cast<JOp>(temp8);
 		if (op == Journal_Clear)
 		{
@@ -130,14 +135,17 @@ int Journal::Replay(VaultMap *pMap)
 			key[len8] = '\0';
 
 			pMap->remove(key);
+			delete [] key;
+			key = NULL;
 		}
+		if (op <= Journal_Nop || op >= Journal_TotalOps) goto fail;
 		ops++;
 	} while (op < Journal_TotalOps && op);
 	goto success;
 //	} catch (...) { 
 
 fail:
-//journal is done
+ops = -1;
 	if (key)
 	{
 		delete [] key;
@@ -158,18 +166,17 @@ success:
 
 bool Journal::Begin()
 {
-	m_fp = fopen(m_File.c_str(), "wb");
+	m_fp = fopen(m_File.c_str(), "ab");
 	m_Bw.SetFilePtr(m_fp);
 	return (m_fp != NULL);
 }
 
 bool Journal::End()
 {
-	if (m_fp)
-		fclose(m_fp);
-
+	bool ok = !m_fp || fclose(m_fp) == 0;
+	m_fp = NULL;
 	m_Bw.SetFilePtr(NULL);
-	return true;
+	return ok;
 }
 
 bool Journal::Write_Clear()

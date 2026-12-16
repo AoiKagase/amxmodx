@@ -164,6 +164,9 @@ for generated_header in AMXX.generated_headers:
   if 'amxmodx_version.inc' in generated_header.path:
     builder.AddCopy(generated_header, folder_map['base/addons/amxmodx/scripting/include'])
     break
+else:
+  version_include = os.path.join(builder.sourcePath, 'plugins', 'include', 'amxmodx_version.inc')
+  builder.AddCopy(version_include, folder_map['base/addons/amxmodx/scripting/include'])
 
 # Copy WinCSX.
 if builder.target_platform == 'windows':
@@ -293,7 +296,6 @@ scripting_files = [
   'include/amxconst.inc',
   'include/amxmisc.inc',
   'include/amxmodx.inc',
-  'include/amxmodx_version.inc',
   'include/core.inc',
   'include/csstats.inc',
   'include/csstats_const.inc',

@@ -9,259 +9,146 @@
 
 #include "ThreadWorker.h"
 
-ThreadWorker::ThreadWorker() : 
-	m_Threader(NULL),
-	m_QueueLock(NULL),
-	m_StateLock(NULL),
-	m_PauseSignal(NULL),
-	m_AddSignal(NULL),
-	me(NULL),
-	m_think_time(DEFAULT_THINK_TIME_MS)
+#include <chrono>
+
+ThreadWorker::ThreadWorker() : ThreadWorker(nullptr)
 {
-	m_state = Worker_Invalid;
 }
 
-ThreadWorker::ThreadWorker(IThreader *pThreader, unsigned int thinktime) : 
-	m_Threader(pThreader),
-	m_QueueLock(NULL),
-	m_StateLock(NULL),
-	m_PauseSignal(NULL),
-	m_AddSignal(NULL),
-	me(NULL),
-	m_think_time(thinktime)
+ThreadWorker::ThreadWorker(IThreader *threader, unsigned int thinktime) :
+	m_Threader(threader), me(nullptr), m_think_time(thinktime)
 {
-	if (m_Threader)
-	{
-		m_state = Worker_Stopped;
-	} else {
-		m_state = Worker_Invalid;
-	}
+	m_state = threader ? Worker_Stopped : Worker_Invalid;
 }
 
 ThreadWorker::~ThreadWorker()
 {
-	if (m_state != Worker_Stopped || m_state != Worker_Invalid)
-		Stop(true);
-
-	if (m_ThreadQueue.size())
-		Flush(true);
+	Stop(true);
 }
 
-void ThreadWorker::OnTerminate(IThreadHandle *pHandle, bool cancel)
+void ThreadWorker::OnTerminate(IThreadHandle *, bool)
 {
-	//we don't particularly care
-	return;
 }
 
-void ThreadWorker::RunThread(IThreadHandle *pHandle)
+void ThreadWorker::RunThread(IThreadHandle *)
 {
-	WorkerState this_state = Worker_Running;
-	size_t num;
-    
-	while (true)
+	std::unique_lock<std::mutex> lock(m_Lock);
+	for (;;)
 	{
-		/**
-		 * Check number of items in the queue
-		 */
-		m_StateLock->Lock();
-		this_state = m_state;
-		m_StateLock->Unlock();
-		if (this_state != Worker_Stopped)
+		m_Changed.wait(lock, [this] {
+			return m_state == Worker_Stopped ||
+				(m_state == Worker_Running && m_ThreadQueue.size());
+		});
+		if (m_state == Worker_Stopped)
 		{
-			m_QueueLock->Lock();
-			num = m_ThreadQueue.size();
-			if (!num)
-			{
-				/** 
-				 * if none, wait for an item
-				 */
-				m_Waiting = true;
-				m_QueueLock->Unlock();
-				/* first check if we should end again */
-				if (this_state == Worker_Stopped)
-				{
-					break;
-				}
-				m_AddSignal->Wait();
-				m_Waiting = false;
-			} else {
-				m_QueueLock->Unlock();
-			}
+			bool cancel = m_Cancel;
+			lock.unlock();
+			if (!cancel)
+				Flush(false);
+			return;
 		}
-		m_StateLock->Lock();
-		this_state = m_state;
-		m_StateLock->Unlock();
-		if (this_state != Worker_Running)
-		{
-			if (this_state == Worker_Paused || this_state == Worker_Stopped)
-			{
-				//wait until the lock is cleared.
-				if (this_state == Worker_Paused)
-				{
-					m_PauseSignal->Wait();
-				}
-				if (this_state == Worker_Stopped)
-				{
-					//if we're supposed to flush cleanrly, 
-					// run all of the remaining frames first.
-					if (!m_FlushType)
-					{
-						while (m_ThreadQueue.size())
-							RunFrame();
-					}
-					break;
-				}
-			}
-		}
-		/**
-		 * Run the frame.
-		 */
-		RunFrame();
 
-		/**
-		 * wait in between threads if specified
-		 */
+		// SQL and completion callbacks must run outside the queue lock.
+		lock.unlock();
+		RunFrame();
+		lock.lock();
 		if (m_think_time)
-			m_Threader->ThreadSleep(m_think_time);
+			m_Changed.wait_for(lock, std::chrono::milliseconds(m_think_time),
+				[this] { return m_state != Worker_Running; });
 	}
 }
 
 SWThreadHandle *ThreadWorker::PopThreadFromQueue()
 {
-	if (m_state <= Worker_Stopped && !m_QueueLock)
-		return NULL;
-
-	SWThreadHandle *swt;
-	m_QueueLock->Lock();
-	swt = BaseWorker::PopThreadFromQueue();
-	m_QueueLock->Unlock();
-
-	return swt;
+	std::lock_guard<std::mutex> lock(m_Lock);
+	if (m_state == Worker_Paused || (m_state == Worker_Stopped && m_Cancel))
+		return nullptr;
+	return BaseWorker::PopThreadFromQueue();
 }
 
-void ThreadWorker::AddThreadToQueue(SWThreadHandle *pHandle)
+IThreadHandle *ThreadWorker::MakeThread(IThread *thread, const ThreadParams *params)
 {
-	if (m_state <= Worker_Stopped)
-		return;
+	std::lock_guard<std::mutex> lock(m_Lock);
+	if (m_state != Worker_Running)
+		return nullptr;
+	auto handle = new SWThreadHandle(this, params, thread);
+	BaseWorker::AddThreadToQueue(handle);
+	m_Changed.notify_one();
+	return handle;
+}
 
-	m_QueueLock->Lock();
-	BaseWorker::AddThreadToQueue(pHandle);
-	if (m_Waiting)
+void ThreadWorker::AddThreadToQueue(SWThreadHandle *handle)
+{
+	std::lock_guard<std::mutex> lock(m_Lock);
+	if (m_state == Worker_Running || m_state == Worker_Paused)
 	{
-		m_AddSignal->Signal();
+		BaseWorker::AddThreadToQueue(handle);
+		m_Changed.notify_one();
 	}
-	m_QueueLock->Unlock();
 }
 
 WorkerState ThreadWorker::GetStatus(unsigned int *threads)
 {
-	WorkerState state;
-
-	m_StateLock->Lock();
-	state = BaseWorker::GetStatus(threads);
-	m_StateLock->Unlock();
-
-	return state;
+	std::lock_guard<std::mutex> lock(m_Lock);
+	if (threads)
+		*threads = static_cast<unsigned int>(m_ThreadQueue.size());
+	return m_state;
 }
 
 bool ThreadWorker::Start()
 {
-	if (m_state == Worker_Invalid)
-	{
-		if (m_Threader == NULL)
-			return false;
-	} else if (m_state != Worker_Stopped) {
+	std::lock_guard<std::mutex> lock(m_Lock);
+	if (m_state != Worker_Stopped || me)
 		return false;
-	}
-
-	m_Waiting = false;
-	m_QueueLock = m_Threader->MakeMutex();
-	m_StateLock = m_Threader->MakeMutex();
-	m_PauseSignal = m_Threader->MakeEventSignal();
-	m_AddSignal = m_Threader->MakeEventSignal();
+	ThreadParams params;
+	params.flags = Thread_Default;
+	params.prio = ThreadPrio_Normal;
+	m_Cancel = false;
 	m_state = Worker_Running;
-	ThreadParams pt;
-	pt.flags = Thread_Default;
-	pt.prio = ThreadPrio_Normal;
-	me = m_Threader->MakeThread(this, &pt);
-
-	return true;
+	me = m_Threader->MakeThread(this, &params);
+	if (!me)
+		m_state = Worker_Stopped;
+	return me != nullptr;
 }
 
-bool ThreadWorker::Stop(bool flush_cancel)
+bool ThreadWorker::Stop(bool cancel)
 {
-	if (m_state == Worker_Invalid || m_state == Worker_Stopped)
+	std::unique_lock<std::mutex> lock(m_Lock);
+	if (!me || m_state == Worker_Stopped)
 		return false;
-
-	WorkerState oldstate;
-
-	//set new state
-	m_StateLock->Lock();
-	oldstate = m_state;
 	m_state = Worker_Stopped;
-	m_FlushType = flush_cancel;
-	m_StateLock->Unlock();
-
-	if (oldstate == Worker_Paused)
-	{
-		Unpause();
-	} else {
-		m_QueueLock->Lock();
-		if (m_Waiting)
-		{
-			m_AddSignal->Signal();
-		}
-		m_QueueLock->Unlock();
-	}
+	m_Cancel = cancel;
+	m_Changed.notify_all();
+	lock.unlock();
 
 	me->WaitForThread();
-	//destroy it
-	me->DestroyThis();
-	//flush all remaining events
+	// Only the shutdown thread can consume the cancelled queue after join.
+	lock.lock();
+	m_Cancel = false;
+	lock.unlock();
 	Flush(true);
-
-	//free mutex locks
-	m_QueueLock->DestroyThis();
-	m_StateLock->DestroyThis();
-	m_PauseSignal->DestroyThis();
-	m_AddSignal->DestroyThis();
-
-	//invalidizzle
-	m_QueueLock = NULL;
-	m_StateLock = NULL;
-	m_PauseSignal = NULL;
-	m_AddSignal = NULL;
-	me = NULL;
-
+	lock.lock();
+	me->DestroyThis();
+	me = nullptr;
 	return true;
 }
 
 bool ThreadWorker::Pause()
 {
+	std::lock_guard<std::mutex> lock(m_Lock);
 	if (m_state != Worker_Running)
 		return false;
-
-	m_StateLock->Lock();
 	m_state = Worker_Paused;
-	m_StateLock->Unlock();
-
+	m_Changed.notify_one();
 	return true;
 }
 
-
 bool ThreadWorker::Unpause()
 {
+	std::lock_guard<std::mutex> lock(m_Lock);
 	if (m_state != Worker_Paused)
 		return false;
-
-	m_StateLock->Lock();
 	m_state = Worker_Running;
-	m_StateLock->Unlock();
-	m_PauseSignal->Signal();
-	if (m_Waiting)
-	{
-		m_AddSignal->Signal();
-	}
-
+	m_Changed.notify_one();
 	return true;
 }

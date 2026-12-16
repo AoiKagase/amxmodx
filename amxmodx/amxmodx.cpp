@@ -1637,9 +1637,31 @@ static cell AMX_NATIVE_CALL get_pluginsnum(AMX *amx, cell *params)
 	return g_plugins.getPluginsNum();
 }
 
+static bool validCommandTokens(AMX *amx, cell address)
+{
+	int length;
+	const char *cmd = get_amxstring(amx, address, 0, length);
+	const char *space = " \t\r\n\v\f";
+	for (int i = 0; i < 2; ++i)
+	{
+		cmd += strspn(cmd, space);
+		size_t size = strcspn(cmd, space);
+		if (size >= 64)
+		{
+			LogError(amx, AMX_ERR_NATIVE, "Command and argument must each fit in 63 bytes");
+			return false;
+		}
+		cmd += size;
+	}
+	return true;
+}
+
 // native register_concmd(const cmd[], const function[], flags = -1, const info[] = "", FlagManager = -1, bool:info_ml = false);
 static cell AMX_NATIVE_CALL register_concmd(AMX *amx, cell *params)
 {
+	if (!validCommandTokens(amx, params[1]))
+		return 0;
+
 	CPluginMngr::CPlugin* plugin = g_plugins.findPluginFast(amx);
 	int i, idx = 0;
 	char* temp = get_amxstring(amx, params[2], 0, i);
@@ -1671,7 +1693,10 @@ static cell AMX_NATIVE_CALL register_concmd(AMX *amx, cell *params)
 	}
 
 	if ((cmd = g_commands.registerCommand(plugin, idx, temp, info, access, listable, info_ml)) == NULL)
+	{
+		g_forwards.unregisterSPForward(idx);
 		return 0;
+	}
 
 	if (CheckBadConList(temp, 1))
 	{
@@ -1687,6 +1712,9 @@ static cell AMX_NATIVE_CALL register_concmd(AMX *amx, cell *params)
 // native register_clcmd(const client_cmd[], const function[], flags = -1, const info[] = "", FlagManager = -1, bool:info_ml = false);
 static cell AMX_NATIVE_CALL register_clcmd(AMX *amx, cell *params)
 {
+	if (!validCommandTokens(amx, params[1]))
+		return 0;
+
 	CPluginMngr::CPlugin* plugin = g_plugins.findPluginFast(amx);
 	int i, idx = 0;
 	char* temp = get_amxstring(amx, params[2], 0, i);
@@ -1718,7 +1746,10 @@ static cell AMX_NATIVE_CALL register_clcmd(AMX *amx, cell *params)
 	}
 
 	if ((cmd = g_commands.registerCommand(plugin, idx, temp, info, access, listable, info_ml)) == NULL)
+	{
+		g_forwards.unregisterSPForward(idx);
 		return 0;
+	}
 
 	cmd->setCmdType(CMD_ClientCommand);
 
@@ -1728,6 +1759,9 @@ static cell AMX_NATIVE_CALL register_clcmd(AMX *amx, cell *params)
 // native register_srvcmd(const server_cmd[], const function[], flags = -1, const info[] = "", bool:info_ml = false);
 static cell AMX_NATIVE_CALL register_srvcmd(AMX *amx, cell *params)
 {
+	if (!validCommandTokens(amx, params[1]))
+		return 0;
+
 	CPluginMngr::CPlugin* plugin = g_plugins.findPluginFast(amx);
 	int i, idx = 0;
 	char* temp = get_amxstring(amx, params[2], 0, i);
@@ -1754,7 +1788,10 @@ static cell AMX_NATIVE_CALL register_srvcmd(AMX *amx, cell *params)
 	}
 
 	if ((cmd = g_commands.registerCommand(plugin, idx, temp, info, access, listable, info_ml)) == NULL)
+	{
+		g_forwards.unregisterSPForward(idx);
 		return 0;
+	}
 
 	cmd->setCmdType(CMD_ServerCommand);
 	REG_SVR_COMMAND((char*)cmd->getCommand(), plugin_srvcmd);

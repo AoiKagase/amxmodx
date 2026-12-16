@@ -10,6 +10,7 @@
 #ifndef _INCLUDE_SOURCEMOD_BASEWORKER_H
 #define _INCLUDE_SOURCEMOD_BASEWORKER_H
 
+#include <atomic>
 #include <sh_list.h>
 #include "ThreadSupport.h"
 
@@ -74,7 +75,7 @@ public:	//BaseWorker
 	virtual unsigned int GetMaxThreadsPerFrame();
 protected:
 	List<SWThreadHandle *> m_ThreadQueue;
-	unsigned int m_perFrame;
+	std::atomic<unsigned int> m_perFrame;
 	volatile WorkerState m_state;
 };
 

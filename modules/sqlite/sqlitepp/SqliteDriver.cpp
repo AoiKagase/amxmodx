@@ -36,16 +36,6 @@ const char *SqliteDriver::NameString()
 	return "sqlite";
 }
 
-int busy_handler(void *unused1, int unused2)
-{
-#if defined __linux__ || defined __APPLE__
-	usleep(100000);
-#else
-	Sleep(100);
-#endif
-
-	return 1;
-}
 IDatabase *SqliteDriver::Connect2(DatabaseInfo *info, int *errcode, char *error, size_t maxlength)
 {
 	return Connect(info, errcode, error, maxlength);
@@ -55,6 +45,8 @@ IDatabase *SqliteDriver::Connect(DatabaseInfo *info, int *errcode, char *error, 
 {
 	sqlite3 *pSql;
 	int err = sqlite3_open(info->database, &pSql);
+	if (err == SQLITE_OK)
+		err = sqlite3_busy_timeout(pSql, 5000);
 	if (err != SQLITE_OK)
 	{
 		if (errcode)
@@ -68,7 +60,6 @@ IDatabase *SqliteDriver::Connect(DatabaseInfo *info, int *errcode, char *error, 
 		sqlite3_close(pSql);
 		return NULL;
 	} else {
-		sqlite3_busy_handler(pSql, busy_handler, NULL);
 		SqliteDatabase *pDb = new SqliteDatabase(pSql, this);
 		return static_cast<IDatabase *>(pDb);
 	}
