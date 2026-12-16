@@ -76,12 +76,13 @@ native nvault_lookup(vault, const key[], value[], maxlen, &timestamp);
  * Sets value of a vault entry and updates the timestamp.
  *
  * @note A new entry is created if one with the given key doesn't exist.
+ * @note Storage limits are 255 bytes for keys and 65535 bytes for values.
  *
  * @param vault         A vault handle returned from nvault_open()
  * @param key           A key to set the value for
  * @param value         A value to set
  *
- * @noreturn
+ * @return          1 on success, 0 on failure.
  * @error               On invalid vault handle.
  */
 native nvault_set(vault, const key[], const value[]);
@@ -92,11 +93,12 @@ native nvault_set(vault, const key[], const value[]);
  * @note A new entry is created if one with the given key doesn't exist.
  * @note Permanent entries have no timestamp.
  *
+ * @note Storage limits are 255 bytes for keys and 65535 bytes for values.
  * @param vault         A vault handle returned from nvault_open()
  * @param key           A key to set the permanent value for
  * @param value         A permanent value to set
  *
- * @noreturn
+ * @return          1 on success, 0 on failure.
  * @error               On invalid vault handle.
  */
 native nvault_pset(vault, const key[], const value[]);
@@ -122,7 +124,7 @@ native nvault_prune(vault, start, end);
  *
  * @param vault         A vault handle returned from nvault_open()
  *
- * @noreturn
+ * @return          1 on success, 0 on failure.
  * @error               On invalid vault handle.
  */
 native nvault_close(vault);
@@ -133,7 +135,7 @@ native nvault_close(vault);
  * @param vault         A vault handle returned from nvault_open()
  * @param key           The key to remove from the vault
  *
- * @noreturn
+ * @return          1 on success, 0 on failure.
  * @error               On invalid vault handle.
  */
 native nvault_remove(vault, const key[]);
@@ -148,7 +150,7 @@ native nvault_remove(vault, const key[]);
  * @param key           The key to search for
  * @param timestamp     Update an entry's timestamp to this one. Default is -1.
  *
- * @noreturn
+ * @return          1 on success, 0 on failure.
  * @error               On invalid vault handle.
  */
 native nvault_touch(vault, const key[], timestamp=-1);

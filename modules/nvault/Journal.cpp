@@ -171,6 +171,11 @@ bool Journal::Begin()
 	return (m_fp != NULL);
 }
 
+bool Journal::Flush()
+{
+	return m_fp && fflush(m_fp) == 0 && !ferror(m_fp);
+}
+
 bool Journal::End()
 {
 	bool ok = !m_fp || fclose(m_fp) == 0;
@@ -195,6 +200,7 @@ bool Journal::Write_Insert(const char *key, const char *val, time_t stamp)
 {
 //	try
 //	{
+		if (strlen(key) > UINT8_MAX || strlen(val) > UINT16_MAX) return false;
 		if (!WriteOp(Journal_Insert)) goto fail;
 		if (!WriteInt32(static_cast<int32_t>(stamp))) goto fail;
 		if (!WriteString(key, Encode_Small)) goto fail;
@@ -225,6 +231,7 @@ bool Journal::Write_Remove(const char *key)
 {
 //	try
 //	{
+		if (strlen(key) > UINT8_MAX) return false;
 		if (!WriteOp(Journal_Remove)) goto fail;
 		if (!WriteString(key, Encode_Small)) goto fail;
 		return true;

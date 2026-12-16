@@ -87,14 +87,8 @@ static cell nvault_touch(AMX *amx, cell *params)
 	int len;
 	char *key = MF_GetAmxString(amx, params[2], 0, &len);
 
-	if (params[3] == -1)
-	{
-		pVault->Touch(key, time(NULL));
-	} else {
-		pVault->Touch(key, static_cast<time_t>(params[3]));
-	}
-
-	return 1;
+	time_t stamp = params[3] == -1 ? time(nullptr) : static_cast<time_t>(params[3]);
+	return pVault->TrySetValue(key, pVault->GetValue(key), stamp);
 }
 
 static cell nvault_get(AMX *amx, cell *params)
@@ -170,9 +164,7 @@ static cell nvault_set(AMX *amx, cell *params)
 	const char *key = MF_GetAmxString(amx, params[2], 0, &len);
 	const char *val = MF_GetAmxString(amx, params[3], 1, &len);
 
-	pVault->SetValue(key, val);
-
-	return 1;
+	return pVault->TrySetValue(key, val, time(nullptr));
 }
 
 static cell nvault_pset(AMX *amx, cell *params)
@@ -188,9 +180,7 @@ static cell nvault_pset(AMX *amx, cell *params)
 	const char *key = MF_GetAmxString(amx, params[2], 0, &len);
 	const char *val = MF_GetAmxString(amx, params[3], 1, &len);
 
-	pVault->SetValue(key, val, 0);
-
-	return 1;
+	return pVault->TrySetValue(key, val, 0);
 }
 
 static cell nvault_close(AMX *amx, cell *params)
@@ -202,12 +192,12 @@ static cell nvault_close(AMX *amx, cell *params)
 		return 0;
 	}
 	NVault *pVault = g_Vaults.at(id);
-	pVault->Close();
+	bool closed = pVault->Close();
 	delete pVault;
 	g_Vaults[id] = NULL;
 	g_OldVaults.emplace_back(id);
 
-	return 1;
+	return closed;
 }
 
 static cell AMX_NATIVE_CALL nvault_prune(AMX *amx, cell *params)
@@ -236,9 +226,7 @@ static cell AMX_NATIVE_CALL nvault_remove(AMX *amx, cell *params)
 	NVault *pVault = g_Vaults.at(id);
 	int len;
 	const char *key = MF_GetAmxString(amx, params[2], 0, &len);
-	pVault->Remove(key);
-
-	return 1;
+	return pVault->TryRemove(key);
 }
 
 IVaultMngr *GetVaultMngr()

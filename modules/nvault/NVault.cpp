@@ -20,12 +20,6 @@
 #include "Binary.h"
 #include <amtl/am-string.h>
 
-/** 
- * :TODO: This beast calls strcpy()/new() way too much by creating new strings on the stack.
- *		  That's easily remedied and it should be fixed?
- *         ---bail
- */
-
 NVault::NVault(const char *file)
 {
 	m_File = file;
@@ -180,8 +174,6 @@ bool NVault::_SaveToFile()
 	uint16_t version = VAULT_VERSION;
 
 	time_t stamp;
-	std::string key;
-	std::string val;
 
 	StringHashMap<ArrayInfo>::iterator iter = m_Hash.iter();
 
@@ -192,8 +184,8 @@ bool NVault::_SaveToFile()
 	
 	while (!iter.empty())
 	{
-		key = (*iter).key;
-		val = (*iter).value.value;
+		const auto &key = iter->key;
+		const auto &val = iter->value.value;
 		stamp = (*iter).value.stamp;
 		
 		if (key.size() > 255 || val.size() > 65535) goto fail;
@@ -257,6 +249,7 @@ bool NVault::Open()
 		m_Journal.reset();
 		return false;
 	}
+	m_WriteFailed = false;
 	m_Open = true;
 
 	return true;
@@ -268,7 +261,7 @@ bool NVault::Close()
 		return false;
 
 	m_Open = false;
-	bool flushed = m_Journal->End();
+	bool flushed = m_Journal->End() && !m_WriteFailed;
 	bool saved = _SaveToFile();
 	bool ok = saved && m_Journal->Erase();
 	if (!flushed || !ok)
@@ -277,36 +270,62 @@ bool NVault::Close()
 	return flushed && ok;
 }
 
+bool NVault::CommitRecord(bool written)
+{
+	if (written && m_Journal->Flush())
+		return true;
+
+	// Never append another record after a potentially partial write.
+	m_WriteFailed = true;
+	MF_Log("nVault journal write failed. Reopen the vault before writing again.");
+	return false;
+}
+
+bool NVault::TrySetValue(const char *key, const char *val, time_t stamp)
+{
+	if (strlen(key) > UINT8_MAX || strlen(val) > UINT16_MAX)
+	{
+		MF_Log("nVault key or value exceeds the storage limit");
+		return false;
+	}
+	if (m_WriteFailed || (m_Journal && !CommitRecord(m_Journal->Write_Insert(key, val, stamp))))
+		return false;
+
+	ArrayInfo info;
+	info.value = val;
+	info.stamp = stamp;
+	return m_Hash.replace(key, info);
+}
+
 void NVault::SetValue(const char *key, const char *val)
 {
-	if (m_Journal)
-		m_Journal->Write_Insert(key, val, time(NULL));
-
-	ArrayInfo info; info.value = val; info.stamp = time(NULL);
-	m_Hash.replace(key, info);
+	TrySetValue(key, val, time(nullptr));
 }
 
 void NVault::SetValue(const char *key, const char *val, time_t stamp)
 {
-	if (m_Journal)
-		m_Journal->Write_Insert(key, val, stamp);
+	TrySetValue(key, val, stamp);
+}
 
-	ArrayInfo info; info.value = val; info.stamp = stamp;
-	m_Hash.replace(key, info);
+bool NVault::TryRemove(const char *key)
+{
+	if (strlen(key) > UINT8_MAX || m_WriteFailed)
+		return false;
+	if (m_Journal && !CommitRecord(m_Journal->Write_Remove(key)))
+		return false;
+	m_Hash.remove(key);
+	return true;
 }
 
 void NVault::Remove(const char *key)
 {
-	if (m_Journal)
-		m_Journal->Write_Remove(key);
-
-	m_Hash.remove(std::string(key).c_str());
+	TryRemove(key);
 }
 
 void NVault::Clear()
 {
-	if (m_Journal)
-		m_Journal->Write_Clear();
+	if (m_WriteFailed || (m_Journal && !CommitRecord(m_Journal->Write_Clear())))
+		return;
 
 	m_Hash.clear();
 }
@@ -318,8 +337,8 @@ size_t NVault::Items()
 
 size_t NVault::Prune(time_t start, time_t end)
 {
-	if (m_Journal)
-		m_Journal->Write_Prune(start, end);
+	if (m_WriteFailed || (m_Journal && !CommitRecord(m_Journal->Write_Prune(start, end))))
+		return 0;
 
 	size_t removed = 0;
 
@@ -352,18 +371,7 @@ size_t NVault::Prune(time_t start, time_t end)
 
 void NVault::Touch(const char *key, time_t stamp)
 {
-	StringHashMap<ArrayInfo>::Insert i = m_Hash.findForAdd(key);
-	if (!i.found())
-	{
-		if (!m_Hash.add(i, key))
-		{
-			return;
-		}
-
-		SetValue(key, "", time(NULL));
-	}
-
-	i->value.stamp = stamp;
+	TrySetValue(key, GetValue(key), stamp);
 }
 
 bool NVault::GetValue(const char *key, time_t &stamp, char buffer[], size_t len)

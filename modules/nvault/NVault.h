@@ -53,6 +53,8 @@ public:
 	const char *GetValue(const char *key);
 	void SetValue(const char *key, const char *val);
 	void SetValue(const char *key, const char *val, time_t stamp);
+	bool TrySetValue(const char *key, const char *val, time_t stamp);
+	bool TryRemove(const char *key);
 	void Touch(const char *key, time_t stamp);
 	size_t Prune(time_t start, time_t end);
 	void Clear();
@@ -64,6 +66,8 @@ public:
 private:
 	VaultError _ReadFromFile();
 	bool _SaveToFile();
+	bool CommitRecord(bool written);
+	bool m_WriteFailed = false;
 private:
 	std::string m_File;
 	StringHashMap<ArrayInfo> m_Hash;

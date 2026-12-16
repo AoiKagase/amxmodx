@@ -49,6 +49,7 @@ public:
 public:
 	bool Begin();
 	bool End();
+	bool Flush();
 	int Replay(VaultMap *pMap);
 	bool Erase();
 public:
