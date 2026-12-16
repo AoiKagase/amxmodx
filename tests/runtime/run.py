@@ -1,7 +1,14 @@
 """Run with Python from an x86 MSVC developer shell."""
 from pathlib import Path
+import argparse
+import shutil
 import subprocess
 import tempfile
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--tasks-only", action="store_true")
+parser.add_argument("--task-ref", help="benchmark CTask from this Git revision")
+args = parser.parse_args()
 
 root = Path(__file__).resolve().parents[2]
 tests = root / "tests/runtime"
@@ -22,6 +29,18 @@ for optimization in ("/Od", "/O2"):
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         (work / "data").mkdir()
+        for name in ("CTask.cpp", "CTask.h"):
+            if args.task_ref:
+                (work / name).write_bytes(subprocess.check_output(
+                    ["git", "show", f"{args.task_ref}:amxmodx/{name}"], cwd=root))
+            else:
+                shutil.copyfile(root / "amxmodx" / name, work / name)
+        (work / "amxmodx.h").touch()
+        flags = ["/DBENCHMARK"] if optimization == "/O2" else []
+        test("tasks", "/I" + str(work), *flags)
+        if args.tasks_only:
+            continue
+        test("completions")
         for db in ("sqlite", "mysqlx"):
             thread = root / "modules" / db / "thread"
             test("worker", "/I" + str(thread), thread / "ThreadWorker.cpp",

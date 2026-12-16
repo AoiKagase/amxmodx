@@ -99,6 +99,11 @@ jobs:
         with:
           arch: x86
 
+      - name: Run runtime regression tests
+        if: startsWith(runner.os, 'Windows')
+        working-directory: amxmodx
+        run: python tests/runtime/run.py
+
       - name: Build Linux
         if: startsWith(runner.os, 'Linux')
         working-directory: amxmodx
