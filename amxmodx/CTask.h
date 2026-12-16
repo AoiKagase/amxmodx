@@ -10,6 +10,12 @@
 #ifndef CTASK_H
 #define CTASK_H
 
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <queue>
+
 class CTaskMngr
 {
 private:
@@ -50,7 +56,13 @@ private:
 		void resetNextExecTime(float fCurrentTime);
 		inline bool inExecute() const { return m_bInExecute; }
 
-		bool shouldRepeat();
+		float deadline() const
+		{
+			// Map-relative conditions depend on live timers and must be rechecked.
+			if (m_bAfterStart || m_bBeforeEnd)
+				return -std::numeric_limits<float>::infinity();
+			return std::isnan(m_fNextExecTime) ? std::numeric_limits<float>::infinity() : m_fNextExecTime;
+		}
 		
 		inline bool match(int id, AMX *amx)
 		{
@@ -63,6 +75,14 @@ private:
 
 	/*** CTaskMngr priv members ***/
 	std::vector<std::unique_ptr<CTask>> m_Tasks;
+	std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> m_Free;
+	using Deadline = std::pair<float, size_t>;
+	std::vector<Deadline> m_Schedule;
+	bool m_Rebuild = false;
+	bool m_InFrame = false;
+	void schedule(size_t slot);
+	void rebuildSchedule();
+	std::vector<size_t> m_Ready;
 	
 	float *m_pTmr_CurrentTime;
 	float *m_pTmr_TimeLimit;

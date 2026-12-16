@@ -183,6 +183,8 @@ CTaskMngr::CTask::~CTask()
 
 CTaskMngr::CTaskMngr()
 {
+	m_Tasks.reserve(128);
+	m_Schedule.reserve(128);
 	m_pTmr_CurrentTime = NULL;
 	m_pTmr_TimeLimit = NULL;
 	m_pTmr_TimeLeft = NULL;
@@ -202,34 +204,57 @@ void CTaskMngr::registerTimers(float *pCurrentTime, float *pTimeLimit, float *pT
 
 void CTaskMngr::registerTask(CPluginMngr::CPlugin *pPlugin, int iFunc, int iFlags, cell iId, float fBase, int iParamsLen, const cell *pParams, int iRepeat)
 {
-	// first, search for free tasks
-	for (auto &task : m_Tasks)
+	size_t slot;
+	if (m_Free.empty())
 	{
-		if (task->isFree() && !task->inExecute())
-		{
-			// found: reuse it
-			task->set(pPlugin, iFunc, iFlags, iId, fBase, iParamsLen, pParams, iRepeat, *m_pTmr_CurrentTime);
-			return;
-		}
+		slot = m_Tasks.size();
+		m_Tasks.emplace_back(new CTask);
 	}
-	// not found: make a new one
-	auto task = std::unique_ptr<CTask>(new CTask);
-		
-	if (!task)
-		return;
-		
-	task->set(pPlugin, iFunc, iFlags, iId, fBase, iParamsLen, pParams, iRepeat, *m_pTmr_CurrentTime);
-	m_Tasks.emplace_back(std::move(task));
+	else
+	{
+		slot = m_Free.top();
+		m_Free.pop();
+	}
+	auto &task = *m_Tasks[slot];
+	task.set(pPlugin, iFunc, iFlags, iId, fBase, iParamsLen, pParams, iRepeat, *m_pTmr_CurrentTime);
+	if (m_InFrame && task.deadline() <= *m_pTmr_CurrentTime)
+		m_Rebuild = true;
+	if (!m_Rebuild)
+		schedule(slot);
+}
+
+void CTaskMngr::schedule(size_t slot)
+{
+	m_Schedule.emplace_back(m_Tasks[slot]->deadline(), slot);
+	std::push_heap(m_Schedule.begin(), m_Schedule.end(), std::greater<Deadline>());
+}
+
+void CTaskMngr::rebuildSchedule()
+{
+	m_Schedule.clear();
+	for (size_t slot = 0; slot < m_Tasks.size(); ++slot)
+	{
+		if (!m_Tasks[slot]->isFree())
+			m_Schedule.emplace_back(m_Tasks[slot]->deadline(), slot);
+	}
+	std::make_heap(m_Schedule.begin(), m_Schedule.end(), std::greater<Deadline>());
+	m_Rebuild = false;
 }
 
 int CTaskMngr::removeTasks(int iId, AMX *pAmx)
 {
 	int i = 0;
 	
-	for (auto &task : m_Tasks)
+	for (size_t slot = 0; slot < m_Tasks.size(); ++slot)
 	{
+		auto &task = m_Tasks[slot];
 		if (task->match(iId, pAmx))
 		{
+			if (!task->inExecute())
+			{
+				m_Rebuild = true;
+				m_Free.push(slot);
+			}
 			task->clear();
 			++i;
 		}
@@ -242,12 +267,15 @@ int CTaskMngr::changeTasks(int iId, AMX *pAmx, float fNewBase)
 {
 	int i = 0;
 	
-	for (auto &task : m_Tasks)
+	for (size_t slot = 0; slot < m_Tasks.size(); ++slot)
 	{
+		auto &task = m_Tasks[slot];
 		if (task->match(iId, pAmx))
 		{
 			task->changeBase(fNewBase);
 			task->resetNextExecTime(*m_pTmr_CurrentTime);
+			if (!task->inExecute())
+				m_Rebuild = true;
 			++i;
 		}
 	}
@@ -269,18 +297,46 @@ bool CTaskMngr::taskExists(int iId, AMX *pAmx)
 
 void CTaskMngr::startFrame()
 {
-	auto lastSize = m_Tasks.size();
-	for(auto i = 0u; i < lastSize; i++)
-	{
-		auto &task = m_Tasks[i];
+	if (m_Rebuild)
+		rebuildSchedule();
 
-		if (task->isFree())
-			continue;
-		task->executeIfRequired(*m_pTmr_CurrentTime, *m_pTmr_TimeLimit, *m_pTmr_TimeLeft);
+	m_Ready.clear();
+	while (!m_Schedule.empty() && m_Schedule.front().first <= *m_pTmr_CurrentTime)
+	{
+		std::pop_heap(m_Schedule.begin(), m_Schedule.end(), std::greater<Deadline>());
+		m_Ready.push_back(m_Schedule.back().second);
+		m_Schedule.pop_back();
 	}
+
+	// Deadlines determine eligibility, but the original slot order determines
+	// which callback runs first when several deadlines fall in one frame.
+	std::sort(m_Ready.begin(), m_Ready.end());
+	const size_t limit = m_Tasks.size();
+	m_InFrame = true;
+	size_t next = 0;
+	for (size_t i = 0; m_Rebuild ? next < limit : i < m_Ready.size(); ++i)
+	{
+		// When a callback changes the due set, check the remaining original
+		// slots once, including reused slots, and rebuild before the next frame.
+		size_t slot = m_Rebuild ? next : m_Ready[i];
+		next = slot + 1;
+		auto &task = *m_Tasks[slot];
+		if (task.isFree())
+			continue;
+		task.executeIfRequired(*m_pTmr_CurrentTime, *m_pTmr_TimeLimit, *m_pTmr_TimeLeft);
+		if (task.isFree())
+			m_Free.push(slot);
+		else if (!m_Rebuild)
+			schedule(slot);
+	}
+	m_InFrame = false;
 }
 
 void CTaskMngr::clear()
 {
+	m_Rebuild = false;
+	m_Schedule.clear();
+	m_Ready.clear();
+	m_Free = {};
 	m_Tasks.clear();
 }
